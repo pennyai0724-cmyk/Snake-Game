@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Retro Snake - Cloud Leaderboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=VT323&display=swap');
+
+        :root {
+            --neon-green: #39ff14;
+            --dark-bg: #0d0d0d;
+            --grid-line: #1a1a1a;
+        }
+
+        body {
+            background-color: var(--dark-bg);
+            color: var(--neon-green);
+            font-family: 'VT323', monospace;
+            overflow: hidden; /* Prevent scrolling with arrow keys */
+            touch-action: none;
+        }
+
+        .retro-border {
+            border: 4px solid var(--neon-green);
+            box-shadow: 0 0 15px var(--neon-green), inset 0 0 15px var(--neon-green);
+            background-color: black;
+        }
+
+        .retro-text-shadow {
+            text-shadow: 2px 2px 0px #000, 0 0 10px var(--neon-green);
+        }
+
+        /* Scanline effect */
+        .scanlines {
+            background: linear-gradient(
+                to bottom,
+                rgba(255,255,255,0),
+                rgba(255,255,255,0) 50%,
+                rgba(0,0,0,0.2) 50%,
+                rgba(0,0,0,0.2)
+            );
+            background-size: 100% 4px;
+            position: fixed;
+            top: 0; right: 0; bottom: 0; left: 0;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        /* Custom Scrollbar for Leaderboard */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #000;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: var(--neon-green);
+        }
+
+        canvas {
+            image-rendering: pixelated;
+        }
+        
+        .modal {
+            background-color: rgba(0, 0, 0, 0.9);
+            border: 2px solid var(--neon-green);
+        }
+    </style>
+</head>
+<body class="h-screen w-full flex flex-col md:flex-row items-center justify-center p-4 gap-6">
+
+    <div class="scanlines"></div>
+
+    <!-- Game Section -->
+    <div class="flex flex-col items-center gap-2 w-full max-w-md">
+        <h1 class="text-5xl mb-2 retro-text-shadow tracking-widest">SNAKE.IO</h1>
+        
+        <div class="relative">
+            <canvas id="gameCanvas" width="400" height="400" class="retro-border block"></canvas>
+            
+            <!-- Start/Game Over Overlay -->
+            <div id="gameOverlay" class="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-20 text-center p-4">
+                <h2 id="overlayTitle" class="text-4xl mb-4 text-white">PRESS START</h2>
+                <div id="finalScoreDisplay" class="hidden text-xl mb-4 text-white">SCORE: <span id="finalScoreVal">0</span></div>
+                
+                <!-- Name Input Form (Hidden by default) -->
+                <div id="saveScoreForm" class="hidden flex-col gap-3 w-3/4">
+                    <input type="text" id="playerName" maxlength="10" placeholder="ENTER INITIALS" 
+                           class="bg-black border-2 border-[var(--neon-green)] p-2 text-center text-xl outline-none uppercase text-[var(--neon-green)] placeholder-green-900">
+                    <button id="saveBtn" class="bg-[var(--neon-green)] text-black text-xl py-1 px-4 hover:bg-white transition-colors font-bold">
+                        SAVE SCORE
+                    </button>
+                </div>
+
+                <button id="startBtn" class="mt-4 border-2 border-white px-6 py-2 text-2xl hover:bg-white hover:text-black transition blink-anim text-white">
+                    PLAY
+                </button>
+            </div>
+        </div>
+
+        <div class="flex justify-between w-full px-2 text-xl">
+            <span>SCORE: <span id="currentScore">0</span></span>
+            <span class="text-xs text-green-700 self-center">ARROWS TO MOVE</span>
+        </div>
+    </div>
+
+    <!-- Leaderboard Section -->
+    <div class="w-full max-w-md h-[400px] md:h-[500px] retro-border p-4 flex flex-col relative bg-black">
+        <h2 class="text-3xl text-center mb-4 border-b-2 border-[var(--neon-green)] pb-2">TOP 10 COMMANDERS</h2>
+        
+        <!-- Loading State -->
+        <div id="loadingLeaderboard" class="text-center mt-10 animate-pulse">CONNECTING TO MAINFRAME...</div>
+
+        <!-- Leaderboard List -->
+        <div class="overflow-y-auto flex-1">
+            <table class="w-full text-xl" id="leaderboardTable">
+                <tbody id="leaderboardBody">
+                    <!-- Rows injected by JS -->
+                </tbody>
+            </table>
+        </div>
+        
+        <div class="text-center text-xs text-green-800 mt-2">LIVE DATA FEED // FIREBASE</div>
+    </div>
+
+    <script type="module">
+        // ------------------------------------------------------------------
+        // 1. FIREBASE CONFIGURATION & INITIALIZATION
+        // ------------------------------------------------------------------
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        // Added signInWithCustomToken to imports for robust auth handling
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+        // Dynamic Configuration to support both user provided and environment injected configs
+        let firebaseConfig;
+        if (typeof __firebase_config !== 'undefined') {
+            firebaseConfig = JSON.parse(__firebase_config);
+        } else {
+            firebaseConfig = {
+                apiKey: "AIzaSyCjkv_6Jn-oXMcl0ig5Z4ViBEltXDjDTx4",
+                authDomain: "penny-a2c5d.firebaseapp.com",
+                projectId: "penny-a2c5d",
+                storageBucket: "penny-a2c5d.firebasestorage.app",
+                messagingSenderId: "754962044504",
+                appId: "1:754962044504:web:e1a119eaca9a6092f09c2d"
+            };
+        }
+
+        // Determine App ID for Firestore path (prioritize environment variable)
+        const appIdString = typeof __app_id !== 'undefined' ? __app_id : "penny-a2c5d"; 
+
+        // Initialize
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        let currentUser = null;
+
+        // AUTHENTICATION (Crucial for Firestore Rules)
+        async function initAuth() {
+            try {
+                // Priority: Use Custom Token from environment if available (prevents auth/configuration-not-found errors)
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    const userCred = await signInWithCustomToken(auth, __initial_auth_token);
+                    currentUser = userCred.user;
+                    console.log("System: Custom Token Auth Successful", currentUser.uid);
+                } else {
+                    // Fallback: Try anonymous auth
+                    const userCred = await signInAnonymously(auth);
+                    currentUser = userCred.user;
+                    console.log("System: Anonymous Auth Successful", currentUser.uid);
+                }
+                
+                // Start listening to leaderboard only after auth success
+                initLeaderboard();
+            } catch (error) {
+                console.error("Auth Failed:", error);
+                document.getElementById('loadingLeaderboard').innerText = "OFFLINE MODE (AUTH FAILED)";
+                // Game can still proceed in offline mode
+            }
+        }
+        initAuth();
+
+        // ------------------------------------------------------------------
+        // 2. GAME ENGINE
+        // ------------------------------------------------------------------
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Game Constants
+        const GRID_SIZE = 20;
+        const TILE_COUNT = canvas.width / GRID_SIZE;
+        const GAME_SPEED = 100; // ms per frame
+
+        // Game State
+        let snake = [];
+        let food = { x: 15, y: 15 };
+        let velocity = { x: 0, y: 0 };
+        let score = 0;
+        let gameInterval = null;
+        let isGameRunning = false;
+
+        // Elements
+        const scoreEl = document.getElementById('currentScore');
+        const overlay = document.getElementById('gameOverlay');
+        const overlayTitle = document.getElementById('overlayTitle');
+        const startBtn = document.getElementById('startBtn');
+        const saveForm = document.getElementById('saveScoreForm');
+        const finalScoreDisplay = document.getElementById('finalScoreDisplay');
+        const finalScoreVal = document.getElementById('finalScoreVal');
+        const nameInput = document.getElementById('playerName');
+        const saveBtn = document.getElementById('saveBtn');
+
+        function initGame() {
+            snake = [{ x: 10, y: 10 }];
+            velocity = { x: 0, y: 0 }; // Start stationary
+            score = 0;
+            scoreEl.innerText = score;
+            placeFood();
+            overlay.classList.add('hidden');
+            isGameRunning = true;
+            
+            // Start Loop
+            if (gameInterval) clearInterval(gameInterval);
+            gameInterval = setInterval(gameLoop, GAME_SPEED);
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+        }
+
+        function update() {
+            // Move Snake
+            const head = { x: snake[0].x + velocity.x, y: snake[0].y + velocity.y };
+
+            // Don't update if stationary (start of game)
+            if (velocity.x === 0 && velocity.y === 0) return;
+
+            // 1. Collision with Walls
+            if (head.x < 0 || head.x >= TILE_COUNT || head.y < 0 || head.y >= TILE_COUNT) {
+                gameOver();
+                return;
+            }
+
+            // 2. Collision with Self
+            for (let i = 0; i < snake.length; i++) {
+                if (head.x === snake[i].x && head.y === snake[i].y) {
+                    gameOver();
+                    return;
+                }
+            }
+
+            snake.unshift(head); // Add new head
+
+            // 3. Eat Food
+            if (head.x === food.x && head.y === food.y) {
+                score += 10;
+                scoreEl.innerText = score;
+                placeFood();
+                // Don't pop tail, so snake grows
+            } else {
+                snake.pop(); // Remove tail
+            }
+        }
+
+        function draw() {
+            // Clear Screen
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw Grid (Subtle)
+            ctx.strokeStyle = '#1a1a1a';
+            for(let i=0; i<TILE_COUNT; i++) {
+                ctx.beginPath();
+                ctx.moveTo(i*GRID_SIZE, 0);
+                ctx.lineTo(i*GRID_SIZE, canvas.height);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(0, i*GRID_SIZE);
+                ctx.lineTo(canvas.width, i*GRID_SIZE);
+                ctx.stroke();
+            }
+
+            // Draw Snake
+            ctx.fillStyle = '#39ff14';
+            snake.forEach((part, index) => {
+                // Head is slightly different color or lighter
+                if (index === 0) ctx.fillStyle = '#ccffcc';
+                else ctx.fillStyle = '#39ff14';
+                
+                ctx.fillRect(part.x * GRID_SIZE, part.y * GRID_SIZE, GRID_SIZE - 2, GRID_SIZE - 2);
+            });
+
+            // Draw Food
+            ctx.fillStyle = '#ff0055'; // Pink/Red food
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#ff0055';
+            ctx.fillRect(food.x * GRID_SIZE, food.y * GRID_SIZE, GRID_SIZE - 2, GRID_SIZE - 2);
+            ctx.shadowBlur = 0;
+        }
+
+        function placeFood() {
+            food = {
+                x: Math.floor(Math.random() * TILE_COUNT),
+                y: Math.floor(Math.random() * TILE_COUNT)
+            };
+            // Ensure food doesn't spawn on snake
+            for (let part of snake) {
+                if (part.x === food.x && part.y === food.y) {
+                    placeFood(); // Try again
+                    break;
+                }
+            }
+        }
+
+        function gameOver() {
+            isGameRunning = false;
+            clearInterval(gameInterval);
+            
+            overlayTitle.innerText = "GAME OVER";
+            finalScoreVal.innerText = score;
+            finalScoreDisplay.classList.remove('hidden');
+            saveForm.classList.remove('hidden');
+            startBtn.classList.add('hidden'); // Hide play button until score saved or skipped
+            overlay.classList.remove('hidden');
+            
+            // Re-enable start button if user cancels/wants to skip (simple UX: just show it after a delay or always show)
+            // For this logic, we allow replay after saving OR if they just want to restart
+             setTimeout(() => {
+                 startBtn.innerText = "RETRY";
+                 startBtn.classList.remove('hidden');
+             }, 1000);
+        }
+
+        // ------------------------------------------------------------------
+        // 3. INPUT HANDLING
+        // ------------------------------------------------------------------
+        document.addEventListener('keydown', (e) => {
+            if (!isGameRunning) return;
+            
+            switch(e.key) {
+                case 'ArrowUp':
+                    if (velocity.y !== 1) velocity = { x: 0, y: -1 };
+                    break;
+                case 'ArrowDown':
+                    if (velocity.y !== -1) velocity = { x: 0, y: 1 };
+                    break;
+                case 'ArrowLeft':
+                    if (velocity.x !== 1) velocity = { x: -1, y: 0 };
+                    break;
+                case 'ArrowRight':
+                    if (velocity.x !== -1) velocity = { x: 1, y: 0 };
+                    break;
+            }
+        });
+
+        // Touch Swipe Support
+        let touchStartX = 0;
+        let touchStartY = 0;
+        canvas.addEventListener('touchstart', e => {
+            touchStartX = e.changedTouches[0].screenX;
+            touchStartY = e.changedTouches[0].screenY;
+            e.preventDefault();
+        });
+        canvas.addEventListener('touchmove', e => e.preventDefault(), { passive: false }); // Prevent scroll
+        canvas.addEventListener('touchend', e => {
+            if (!isGameRunning) return;
+            const touchEndX = e.changedTouches[0].screenX;
+            const touchEndY = e.changedTouches[0].screenY;
+            
+            const dx = touchEndX - touchStartX;
+            const dy = touchEndY - touchStartY;
+            
+            if (Math.abs(dx) > Math.abs(dy)) {
+                // Horizontal
+                if (dx > 0 && velocity.x !== -1) velocity = { x: 1, y: 0 };
+                else if (dx < 0 && velocity.x !== 1) velocity = { x: -1, y: 0 };
+            } else {
+                // Vertical
+                if (dy > 0 && velocity.y !== -1) velocity = { x: 0, y: 1 };
+                else if (dy < 0 && velocity.y !== 1) velocity = { x: 0, y: -1 };
+            }
+        });
+
+        startBtn.addEventListener('click', () => {
+            // Reset UI states
+            saveForm.classList.add('hidden');
+            finalScoreDisplay.classList.add('hidden');
+            nameInput.value = "";
+            initGame();
+        });
+
+        // ------------------------------------------------------------------
+        // 4. LEADERBOARD LOGIC (Firebase)
+        // ------------------------------------------------------------------
+        
+        // Use a strictly defined path for public data
+        // Path: artifacts/{appId}/public/data/snake_leaderboard
+        const getLeaderboardRef = () => {
+            return collection(db, 'artifacts', appIdString, 'public', 'data', 'snake_leaderboard');
+        };
+
+        // Save Score
+        saveBtn.addEventListener('click', async () => {
+            const name = nameInput.value.trim().toUpperCase();
+            if (!name) return alert("ENTER YOUR NAME!");
+            
+            // Handle offline case
+            if (!currentUser) {
+                alert("OFFLINE MODE: Cannot save to cloud leaderboard.");
+                return;
+            }
+
+            saveBtn.disabled = true;
+            saveBtn.innerText = "SAVING...";
+
+            try {
+                await addDoc(getLeaderboardRef(), {
+                    name: name,
+                    score: score,
+                    timestamp: serverTimestamp(),
+                    uid: currentUser.uid // Store who got the score
+                });
+                
+                saveForm.classList.add('hidden');
+                startBtn.innerText = "PLAY AGAIN";
+                startBtn.classList.remove('hidden');
+                alert("SCORE UPLOADED!");
+            } catch (e) {
+                console.error("Error saving score: ", e);
+                alert("ERROR SAVING: " + e.message);
+            } finally {
+                saveBtn.disabled = false;
+                saveBtn.innerText = "SAVE SCORE";
+            }
+        });
+
+        // Live Leaderboard Listener
+        function initLeaderboard() {
+            const lbRef = getLeaderboardRef();
+            // Note: We avoid complex queries (orderBy + limit) to prevent index requirements errors.
+            // We fetch simple collection snapshot and sort in memory (Rule 2 compliant).
+            const q = query(lbRef);
+
+            onSnapshot(q, (snapshot) => {
+                document.getElementById('loadingLeaderboard').style.display = 'none';
+                
+                const scores = [];
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    if (data.name && typeof data.score === 'number') {
+                        scores.push(data);
+                    }
+                });
+
+                // Sort Descending by Score
+                scores.sort((a, b) => b.score - a.score);
+
+                // Take Top 10
+                const top10 = scores.slice(0, 10);
+
+                renderLeaderboard(top10);
+            }, (error) => {
+                console.error("Leaderboard error:", error);
+                document.getElementById('loadingLeaderboard').innerText = "OFFLINE MODE";
+            });
+        }
+
+        function renderLeaderboard(data) {
+            const tbody = document.getElementById('leaderboardBody');
+            tbody.innerHTML = '';
+
+            data.forEach((entry, index) => {
+                const tr = document.createElement('tr');
+                tr.className = "border-b border-green-900 hover:bg-green-900/20";
+                
+                const rankColor = index === 0 ? "text-yellow-400" : (index === 1 ? "text-gray-300" : (index === 2 ? "text-orange-400" : "text-[var(--neon-green)]"));
+                
+                tr.innerHTML = `
+                    <td class="p-2 text-center w-12 ${rankColor}">${index + 1}.</td>
+                    <td class="p-2 text-left">${escapeHtml(entry.name)}</td>
+                    <td class="p-2 text-right font-bold text-white">${entry.score}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            // Fill empty rows if less than 10
+            for(let i = data.length; i < 10; i++) {
+                const tr = document.createElement('tr');
+                tr.className = "border-b border-green-900 opacity-30";
+                tr.innerHTML = `
+                    <td class="p-2 text-center w-12">${i + 1}.</td>
+                    <td class="p-2 text-left">---</td>
+                    <td class="p-2 text-right">0</td>
+                `;
+                tbody.appendChild(tr);
+            }
+        }
+
+        // Safety for HTML injection
+        function escapeHtml(text) {
+            if (!text) return text;
+            return text
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+    </script>
+</body>
+</html>
